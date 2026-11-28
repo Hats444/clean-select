@@ -1,4 +1,5 @@
 import { log } from "./trash.ts";
+import { ui } from "./ui.ts";
 
 /**
  * Controle remoto opcional via Telegram (só fetch nativo, desativado por padrão).
@@ -14,7 +15,7 @@ export async function remoteLoop(handlers: {
   const token = process.env.CLEAN_SELECT_TG_TOKEN;
   const chatId = process.env.CLEAN_SELECT_TG_CHAT;
   if (!token || !chatId) {
-    console.error("remote requer CLEAN_SELECT_TG_TOKEN e CLEAN_SELECT_TG_CHAT no ambiente.");
+    ui.error("remote requer CLEAN_SELECT_TG_TOKEN e CLEAN_SELECT_TG_CHAT no ambiente.");
     return;
   }
   const api = `https://api.telegram.org/bot${token}`;

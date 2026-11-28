@@ -15,6 +15,8 @@ export interface ScanOptions {
   onFile: (e: FileEntry) => void;
   /** chamado para cada pasta visitada (inclui as puladas, com flag) */
   onDir?: (rel: string, name: string, skipped: boolean) => void;
+  /** true interrompe a varredura com segurança (SIGINT/SIGTERM) */
+  shouldStop?: () => boolean;
 }
 
 const MIN_AGE_MS = cfg.minFileAgeSec * 1000;
@@ -34,19 +36,21 @@ export async function scan(opts: ScanOptions): Promise<ScanStats> {
   let inFlight = 0;
 
   await new Promise<void>((resolve) => {
+    const stopped = () => opts.shouldStop?.() === true;
     const tick = () => {
-      while (queue.length > 0 && inFlight < conc) {
+      while (!stopped() && queue.length > 0 && inFlight < conc) {
         const rel = queue.pop()!;
         inFlight++;
         void handle(rel);
       }
-      if (queue.length === 0 && inFlight === 0) resolve();
+      if ((queue.length === 0 || stopped()) && inFlight === 0) resolve();
     };
 
     const handle = async (rel: string) => {
       try {
         const dir = await opendir(join(root, rel || "."));
         for await (const d of dir) {
+          if (stopped()) break;
           const crel = rel ? `${rel}/${d.name}` : d.name;
           // Dirent já diz tipo: evita um lstat por pasta/symlink (metade das syscalls)
           if (d.isDirectory()) {

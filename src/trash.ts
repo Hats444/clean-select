@@ -2,8 +2,10 @@ import { appendFile, cp, mkdir, readFile, rename, rm, stat, writeFile } from "no
 import { basename, dirname, join } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import type { TrashEntry } from "./types.ts";
-import { CS_HOME, LOG_FILE, TRASH_DIR, nowIso } from "./util.ts";
+import { CS_HOME, TRASH_DIR } from "./util.ts";
+import { logger } from "./logger.ts";
 import { cfg } from "./config.ts";
+import { ui } from "./ui.ts";
 
 const MANIFEST = join(TRASH_DIR, "manifest.json");
 /** motivos de erro já mostrados no console nesta vida do processo */
@@ -11,15 +13,7 @@ const ERR_SEEN = new Set<string>();
 const RETENTION_MS = cfg.trashDays * 86_400_000;
 
 export async function log(msg: string): Promise<void> {
-  try {
-    await mkdir(CS_HOME, { recursive: true });
-    // rotação simples do próprio log (5 MB)
-    try {
-      const st = await stat(LOG_FILE);
-      if (st.size > cfg.logMaxMb * 1024 * 1024) await rename(LOG_FILE, LOG_FILE + ".1");
-    } catch { /* ok */ }
-    await appendFile(LOG_FILE, `${nowIso()} ${msg}\n`);
-  } catch { /* log nunca quebra o fluxo */ }
+  await logger.info(msg);
 }
 
 async function loadManifest(): Promise<TrashEntry[]> {
@@ -113,7 +107,7 @@ export async function toTrashBatch(
       if (!ERR_SEEN.has(reason)) {
         ERR_SEEN.add(reason);
         await log(`trash batch falha (${reason}): ${it.path}`);
-        console.log(`        lixeira falhou [${reason}]: ${it.path.slice(0, 70)}` +
+        ui.line(`        lixeira falhou [${reason}]: ${it.path.slice(0, 70)}` +
           (reason === "EACCES" || reason === "EPERM"
             ? "  <- Android 11+ bloqueia escrita nesse caminho pelo Termux" : ""));
       }

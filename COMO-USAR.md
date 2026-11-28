@@ -22,16 +22,19 @@ node src/main.ts --doctor
 # 2) dry-run: mostra TUDO que seria limpo, sem apagar nada
 node src/main.ts --scan
 
-# 3) olhou o relatório e gostou? aplica (pergunta s/n por categoria)
+# 3) olhou o resumo e gostou? aplica (UMA confirmação só)
 node src/main.ts --apply
 ```
 
-> A primeira execução **sempre** é dry-run — o `--apply` fica bloqueado até
-> existir um relatório. É proposital: você vê antes de decidir.
+> Dry-run é o padrão. Mesmo com `--apply`, o programa primeiro varre e mostra
+> o resumo; a remoção só começa depois da confirmação única (ou `--yes`).
 
 ## 3. Uso no dia a dia
 
 ```sh
+# menu visual para celular
+node src/main.ts
+
 # limpeza diária: caches, logs, temps, lixeiras de apps + dedupe seguro
 node src/main.ts --perfil diario --apply
 
@@ -46,6 +49,10 @@ node src/main.ts --dup
 
 # duplicados aplicando só nas zonas seguras (Download, Telegram, YMusic...)
 node src/main.ts --dup --auto --apply
+
+# saída detalhada / silenciosa
+node src/main.ts --scan --verbose
+node src/main.ts --scan --quiet
 
 # pouco espaço? limpa só até sobrar 8 GB
 node src/main.ts --apply --alvo 8
@@ -95,7 +102,7 @@ hanork-beta) e oferece remover o espelho quando ele é 100% idêntico.
 Se o celular está quase cheio (ex.: **1 GB livre de 256 GB**):
 
 ```sh
-# 1) faxina manual pesada, uma vez (vê tudo e confirma por categoria)
+# 1) faxina manual pesada, uma vez (vê resumo e confirma uma única vez)
 node src/main.ts --perfil profundo --agressivo --apply
 
 # 2) depois deixa o daemon trabalhar — ele fica em emergência e
@@ -109,7 +116,15 @@ de vez (`CS_TRASH_EMERGENCY_PURGE=1`). Quer manter a proteção mesmo com
 pouco espaço? Mude para `0` no `clean-select.env` — mas aí o espaço só
 volta quando a retenção (`CS_TRASH_DAYS`) vencer.
 
-## 6. Configuração — `clean-select.env`
+## 6. Terminal limpo e logs
+
+- Sem flood: a varredura usa uma única linha de progresso atualizada no lugar.
+- O terminal mostra o resumo por categoria; a lista arquivo a arquivo fica no relatório.
+- `--verbose`/`--debug` mostram detalhes; `--quiet` deixa só erros essenciais.
+- Logs detalhados ficam em `~/.clean_select/logs/AAAA-MM-DD.log` e os arquivos com mais de 7 dias são removidos.
+- Cores ANSI próprias, sem dependência; `NO_COLOR=1` desativa.
+
+## 7. Configuração — `clean-select.env`
 
 Tudo que é número ou caminho do programa mora no arquivo **`clean-select.env`**
 (raiz do projeto). Edite quando quiser — vale na próxima execução. Variável de
@@ -128,7 +143,7 @@ CS_DEDUPE_MIN_KB=4       # dedupe ignora arquivos < N KB
 CS_ROOT=/sdcard          # raiz varrida
 ```
 
-## 7. Automatizar — modo piloto automático (daemon)
+## 8. Automatizar — modo piloto automático (daemon)
 
 O jeito mais fácil de nunca precisar rodar na mão:
 
@@ -159,7 +174,7 @@ Ele continua limpando em cada ciclo **até a memória livre atingir `CS_FREE_TAR
 - Lixeira de 7 dias esvaziada automaticamente; tudo que sai é restaurável.
 - Mostra o espaço livre **real** medido no disco depois de cada ciclo.
 - **Painel ao vivo**: cada ciclo mostra barra de espaço, achados por letra
-  (contagem + MB + top 3 arquivos), dedupe com top grupos, itens retidos
+  (contagem + MB; top arquivos/grupos com --verbose), itens retidos
   para confirmação manual, bots rodando, lixeira e espaço real antes/depois.
   Entre ciclos, um countdown ao vivo marca a próxima verificação.
 - Estado completo em `~/.clean_select/daemon.json` — veja com `--status`

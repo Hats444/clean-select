@@ -187,3 +187,32 @@ test("lixeira: funciona com pastas (A1 node_modules, pastas vazias)", async () =
   assert.ok(await restore(id!));
   assert.equal(await readFile(join(dir, "arquivo.txt"), "utf8"), "conteudo");
 });
+
+test("scanner: cancelamento por sinal para sem derrubar", async () => {
+  const st = await scan({ root, minFileAgeMs: 0, shouldStop: () => true, onFile: () => {} });
+  assert.equal(st.files, 0);
+});
+
+test("proteção de projeto rodando: cwd raiz nunca protege o armazenamento inteiro", async () => {
+  const { underRunningProject } = await import("../src/cleaner.ts");
+  assert.equal(underRunningProject("Download/a.tmp", ["/"], "/sdcard"), false);
+  assert.equal(underRunningProject("proj/file.tmp", ["/sdcard/proj"], "/sdcard"), true);
+});
+
+
+test("resumo compacto não lista um arquivo por linha", async () => {
+  const { summarizeFindings } = await import("../src/report.ts");
+  const findings: Finding[] = Array.from({ length: 30 }, (_, i) => ({
+    path: `/x/${i}`, rel: `Download/${i}.tmp`, size: 1, mtimeMs: 0,
+    ruleId: "I", letter: "I", level: "auto",
+  }));
+  const out = summarizeFindings(findings);
+  assert.ok(out.includes("30 itens"));
+  assert.ok(!out.includes("Download/1.tmp"));
+});
+
+test("proteção de projeto rodando: o próprio processo não entra na lista de cwds", async () => {
+  const { runningCwds } = await import("../src/cleaner.ts");
+  const cwds = await runningCwds();
+  assert.equal(cwds.includes(process.cwd()), false);
+});
