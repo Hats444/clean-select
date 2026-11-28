@@ -4,6 +4,7 @@ import { createHash, randomBytes } from "node:crypto";
 import type { TrashEntry } from "./types.ts";
 import { CS_HOME, LOG_FILE, TRASH_DIR, nowIso } from "./util.ts";
 import { cfg } from "./config.ts";
+import { ui } from "./ui.ts";
 
 const MANIFEST = join(TRASH_DIR, "manifest.json");
 /** motivos de erro já mostrados no console nesta vida do processo */
@@ -113,7 +114,7 @@ export async function toTrashBatch(
       if (!ERR_SEEN.has(reason)) {
         ERR_SEEN.add(reason);
         await log(`trash batch falha (${reason}): ${it.path}`);
-        console.log(`        lixeira falhou [${reason}]: ${it.path.slice(0, 70)}` +
+        ui.line(`        lixeira falhou [${reason}]: ${it.path.slice(0, 70)}` +
           (reason === "EACCES" || reason === "EPERM"
             ? "  <- Android 11+ bloqueia escrita nesse caminho pelo Termux" : ""));
       }

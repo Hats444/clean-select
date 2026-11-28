@@ -8,6 +8,8 @@ import { applyFindings, runningCwds } from "./cleaner.ts";
 import { findDuplicates, findDuplicateDirs } from "./dedupe.ts";
 import { recordRun } from "./stats.ts";
 import { asciiBar } from "./report.ts";
+import { ui } from "./ui.ts";
+import { logger } from "./logger.ts";
 
 export type DaemonMode = "diario" | "reforco" | "emergencia";
 
@@ -74,7 +76,7 @@ export async function daemonLoop(
   try {
     const j = JSON.parse(await readFile(HEARTBEAT, "utf8"));
     if (j.pid && j.pid !== process.pid) {
-      try { process.kill(j.pid, 0); console.error(`daemon já rodando (pid ${j.pid}). Use --status.`); process.exit(4); }
+      try { process.kill(j.pid, 0); ui.error(`daemon já rodando (pid ${j.pid}). Use --status.`); process.exit(4); }
       catch { /* pid morto, segue */ }
     }
   } catch { /* sem heartbeat */ }
@@ -140,18 +142,18 @@ export async function daemonLoop(
   // guarda-chuva final: nenhuma exceção solta pode derrubar o daemon
   process.on("uncaughtException", (e) => {
     void log(`uncaught: ${String(e)}`);
-    console.error("  erro não tratado (daemon segue vivo):", String(e));
+    ui.error("  erro não tratado (daemon segue vivo):", String(e));
   });
   process.on("unhandledRejection", (e) => {
     void log(`rejection: ${String(e)}`);
-    console.error("  promise rejeitada (daemon segue vivo):", String(e));
+    ui.error("  promise rejeitada (daemon segue vivo):", String(e));
   });
 
   await log(`daemon up: root=${root} check=${opts.checkMin ?? 30}min run=${opts.runHours ?? 24}h`);
-  console.log(`clean-select daemon — ${nowIso()}`);
-  console.log(`root: ${root}`);
-  console.log(`verifica: ${opts.checkMin ?? cfg.checkMin}min | limpeza: ${opts.runHours ?? cfg.runHours}h | meta livre >=${cfg.freeTargetPct}% | emergencia <${cfg.freeEmergencyPct}%`);
-  console.log(`parar: Ctrl+C ou rm ~/.clean_select/lock | heartbeat: ${HEARTBEAT}`);
+  ui.line(`clean-select daemon — ${nowIso()}`);
+  ui.line(`root: ${root}`);
+  ui.line(`verifica: ${opts.checkMin ?? cfg.checkMin}min | limpeza: ${opts.runHours ?? cfg.runHours}h | meta livre >=${cfg.freeTargetPct}% | emergencia <${cfg.freeEmergencyPct}%`);
+  ui.line(`parar: Ctrl+C ou rm ~/.clean_select/lock | heartbeat: ${HEARTBEAT}`);
 
   for (;;) {
     try {
@@ -163,12 +165,12 @@ export async function daemonLoop(
       cycles++;
       lastMode = mode;
 
-      console.log(`\nciclo #${cycles} — ${nowIso()}`);
-      console.log(`  espaco: ${f0.pct.toFixed(1)}% livre (${sizeFmt(f0.mb * 1048576)} de ${sizeFmt(f0.total * 1048576)}) [${f0.source}]`);
-      console.log(`  modo: ${mode.toUpperCase()}${due ? " (janela diária)" : shouldRun && mode !== "diario" ? " (espaço apertado)" : ""}`);
+      ui.line(`\nciclo #${cycles} — ${nowIso()}`);
+      ui.line(`  espaco: ${f0.pct.toFixed(1)}% livre (${sizeFmt(f0.mb * 1048576)} de ${sizeFmt(f0.total * 1048576)}) [${f0.source}]`);
+      ui.line(`  modo: ${mode.toUpperCase()}${due ? " (janela diária)" : shouldRun && mode !== "diario" ? " (espaço apertado)" : ""}`);
 
       if (!shouldRun) {
-        console.log(`  nada a fazer — próxima limpeza em ${Math.max(0, Math.round((runMs() - (Date.now() - lastRun)) / 60000))}min ou se livre < ${cfg.freeTargetPct}%`);
+        ui.line(`  nada a fazer — próxima limpeza em ${Math.max(0, Math.round((runMs() - (Date.now() - lastRun)) / 60000))}min ou se livre < ${cfg.freeTargetPct}%`);
         await beat({ idle: true });
       } else {
         // lock só durante a limpeza: comandos manuais entram entre os ciclos
@@ -176,38 +178,38 @@ export async function daemonLoop(
         try {
           release = await acquireLock();
         } catch {
-          console.log("  outra execução segurando o lock — ciclo pulado");
+          ui.line("  outra execução segurando o lock — ciclo pulado");
           await countdown(checkMs());
           continue;
         }
         const t0 = Date.now();
         try {
-        console.log(`  [1/4] varrendo ${root}...`);
+        ui.line(`  [1/4] varrendo ${root}...`);
         const { findings, dedupeCandidates, projectDirs, stats, scanMs } = await hooks.scan(mode);
-        console.log(
+        ui.line(
           `        ${stats.files} arquivos / ${stats.dirs} pastas (${mb(stats.bytes)} MB) em ${(scanMs / 1000).toFixed(1)}s — ${stats.ignored} ignorados`,
         );
 
         const auto = findings.filter((x) => allowedInMode(x, mode));
         const skipped = findings.filter((x) => !allowedInMode(x, mode));
 
-        console.log(`  [2/4] classificados: ${findings.length} achados -> ${auto.length} aplicáveis, ${skipped.length} fora do modo`);
+        ui.line(`  [2/4] classificados: ${findings.length} achados -> ${auto.length} aplicáveis, ${skipped.length} fora do modo`);
         for (const [L, arr] of [...grouped(auto).entries()].sort()) {
           const bytes = arr.reduce((a, x) => a + x.size, 0);
-          console.log(`        ${L} ${(NAMES[L] ?? "").padEnd(18)} ${String(arr.length).padStart(5)} itens  ${asciiBar(bytes, Math.max(1, ...[...grouped(auto).values()].map((g) => g.reduce((a, x) => a + x.size, 0))), 15)} ${mb(bytes)} MB`);
+          ui.line(`        ${L} ${(NAMES[L] ?? "").padEnd(18)} ${String(arr.length).padStart(5)} itens  ${asciiBar(bytes, Math.max(1, ...[...grouped(auto).values()].map((g) => g.reduce((a, x) => a + x.size, 0))), 15)} ${mb(bytes)} MB`);
           for (const x of [...arr].sort((a, b) => b.size - a.size).slice(0, 3)) {
-            console.log(`             ${mb(x.size).padStart(8)} MB  ${x.rel.slice(0, 70)}`);
+            ui.line(`             ${mb(x.size).padStart(8)} MB  ${x.rel.slice(0, 70)}`, "detail");
           }
         }
         if (skipped.length) {
           const bytes = skipped.reduce((a, x) => a + x.size, 0);
-          console.log(`        retidos p/ execução manual: ${skipped.length} itens, ${mb(bytes)} MB ([confirmar]/K/L)`);
+          ui.line(`        retidos p/ execução manual: ${skipped.length} itens, ${mb(bytes)} MB ([confirmar]/K/L)`);
         }
 
         const cwds = await runningCwds();
-        if (cwds.length) console.log(`        bots ativos (cwd): ${cwds.join(", ")} — projetos pulados`);
+        if (cwds.length) ui.line(`        bots ativos (cwd): ${cwds.join(", ")} — projetos pulados`);
 
-        console.log(`  [3/4] movendo p/ lixeira...`);
+        ui.line(`  [3/4] movendo p/ lixeira...`);
         // emergencia: delete direto — copiar p/ lixeira enche o disco (fuse->ext4)
         const direct = mode === "emergencia" ? () => true : undefined;
         // fora do diario: para de aplicar assim que a meta de livre for atingida
@@ -216,10 +218,10 @@ export async function daemonLoop(
         let lastPct = -1;
         const progress = (done: number, total: number) => {
           const p = Math.round((done / Math.max(1, total)) * 100);
-          if (p >= lastPct + 10) { lastPct = p; console.log(`        ...${p}% (${done}/${total})`); }
+          if (p >= lastPct + 10) { lastPct = p; ui.progress("movendo para a lixeira", done, total); }
         };
         const r = await applyFindings(auto, { cwds, root, direct, shouldStop, onProgress: progress });
-        console.log(`        regras: ${r.removed} movidos, ${r.failed} falhas, ${mb(r.freed)} MB`);
+        ui.line(`        regras: ${r.removed} movidos, ${r.failed} falhas, ${mb(r.freed)} MB`);
 
         const { groups, index: dupIndex } = await findDuplicates(dedupeCandidates, {
           priorities: rules.dedupePriority,
@@ -227,7 +229,7 @@ export async function daemonLoop(
           auto: mode !== "emergencia",
           autoFull: !!cfg.dedupeAutoFull,
           projectDirs,
-          onProgress: (m) => console.log(`        ...${m}`),
+          onProgress: (m) => ui.progress(m, 0),
         });
         const dupFindings: Finding[] = [];
         const meta = new Map<string, { hash: string; keptOriginal: string }>();
@@ -238,7 +240,7 @@ export async function daemonLoop(
           }
         }
         const dupMb = dupFindings.reduce((a, x) => a + x.size, 0);
-        console.log(`        dedupe: ${groups.length} grupos -> ${dupFindings.length} cópias, ${mb(dupMb)} MB`);
+        ui.line(`        dedupe: ${groups.length} grupos -> ${dupFindings.length} cópias, ${mb(dupMb)} MB`);
 
         // dedupe de PASTAS inteiras (árvore idêntica por hash + byte a byte)
         const hashOf = (p: string) => dupIndex[p]?.hash;
@@ -246,12 +248,13 @@ export async function daemonLoop(
           priorities: rules.dedupePriority,
         });
         for (const dd of dirDups.slice(0, 5)) {
-          console.log(`           pasta espelho: ${dd.rel} (${dd.files} arquivos, ${mb(dd.size)} MB) — mantém ${dd.keep}`);
+          ui.line(`           pasta espelho: ${dd.rel} (${dd.files} arquivos, ${mb(dd.size)} MB) — mantém ${dd.keep}`, "detail");
         }
         for (const g of groups.filter((g) => g.remove.length).slice(0, 3)) {
-          console.log(`             ${mb(g.size)} MB x${g.files.length} — mantém ${g.keep!.rel.slice(0, 55)}`);
+          ui.line(`             ${mb(g.size)} MB x${g.files.length} — mantém ${g.keep!.rel.slice(0, 55)}`, "detail");
         }
         const rd = await applyFindings(dupFindings, { meta: (f) => meta.get(f.path) ?? {}, cwds, root, direct, shouldStop, onProgress: progress });
+        ui.endProgress();
 
         const freed = r.freed + rd.freed;
         lastFreed = freed;
@@ -262,7 +265,7 @@ export async function daemonLoop(
         // emergência: lixeira não protege — ela ocupa o espaço que queremos liberar
         if (mode === "emergencia" && cfg.trashEmergencyPurge) {
           const purged = await emptyTrash();
-          if (purged > 0) console.log(`        EMERGÊNCIA: lixeira esvaziada de vez (+${sizeFmt(purged)})`);
+          if (purged > 0) ui.line(`        EMERGÊNCIA: lixeira esvaziada de vez (+${sizeFmt(purged)})`);
         } else {
           await purgeOldTrash();
         }
@@ -274,10 +277,10 @@ export async function daemonLoop(
         lastRun = Date.now();
 
         const f1 = await free();
-        console.log(`  [4/4] resultado:`);
-        console.log(`        lixeira: ${mb(trashedAfter)} MB${trashedBefore !== trashedAfter ? ` (liberou ${mb(Math.max(0, trashedBefore - trashedAfter))} MB)` : ""}`);
-        console.log(`        espaco:  ${f1.pct.toFixed(1)}% livre  (${f1.mb > f0.mb ? "+" : "-"}${sizeFmt(Math.abs(f1.mb - f0.mb) * 1048576)} real)`);
-        console.log(`        ciclo: ${r.removed + rd.removed} itens, ${mb(freed)} MB, ${((Date.now() - t0) / 1000).toFixed(1)}s`);
+        ui.line(`  [4/4] resultado:`);
+        ui.line(`        lixeira: ${mb(trashedAfter)} MB${trashedBefore !== trashedAfter ? ` (liberou ${mb(Math.max(0, trashedBefore - trashedAfter))} MB)` : ""}`);
+        ui.line(`        espaco:  ${f1.pct.toFixed(1)}% livre  (${f1.mb > f0.mb ? "+" : "-"}${sizeFmt(Math.abs(f1.mb - f0.mb) * 1048576)} real)`);
+        ui.line(`        ciclo: ${r.removed + rd.removed} itens, ${mb(freed)} MB, ${((Date.now() - t0) / 1000).toFixed(1)}s`);
         await log(`ciclo ${mode}: ${r.removed + rd.removed} itens ${Math.round(freed / 1048576)}MB livre=${f1.pct.toFixed(1)}%`);
         await beat({ mode, freedMb: Math.round(freed / 1048576) });
         } finally {
@@ -286,7 +289,8 @@ export async function daemonLoop(
       }
     } catch (e) {
       await log(`daemon erro: ${String(e)}`);
-      console.error("  ciclo falhou (seguindo):", String(e));
+      await logger.error("ciclo do daemon falhou", { erro: String(e) });
+      ui.error(`  ciclo falhou (seguindo): ${String(e)}`);
     }
     await countdown(checkMs());
   }

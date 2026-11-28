@@ -19,11 +19,13 @@ import { emptyTrash, lastRunId, listTrash, log, purgeOldTrash, restore, restoreR
 import { createInterface } from "node:readline/promises";
 import { MIRROR_PAIRS, compareDirs, mirrorLine, overlapReport, projectSizes } from "./mirrors.ts";
 import { LETTER_NAMES, printDupReport, printFindings, scanSummary } from "./report.ts";
-import { loadHistory, recordRun, statsReport, growthAlerts } from "./stats.ts";
+import { recordRun, statsReport, growthAlerts } from "./stats.ts";
 import { diffMap, loadSizes, refreshMap } from "./map.ts";
 import { remoteLoop } from "./remote.ts";
 import { CS_HOME, diskInfo, matchAny, mb, normRel, sizeFmt } from "./util.ts";
 import { cfg } from "./config.ts";
+import { configureLogger, logger } from "./logger.ts";
+import { ui } from "./ui.ts";
 
 const exec = promisify(execFile);
 const BASE = join(import.meta.dirname, "..");
@@ -50,9 +52,62 @@ const { values: v } = parseArgs({
     daemon: { type: "boolean" }, intervalo: { type: "string" }, "a-cada": { type: "string" },
     status: { type: "boolean" },
     desfazer: { type: "boolean" }, interativo: { type: "boolean" },
+    yes: { type: "boolean" }, "dry-run": { type: "boolean" }, verbose: { type: "boolean" },
+    quiet: { type: "boolean" }, debug: { type: "boolean" }, menu: { type: "boolean" },
     help: { type: "boolean" },
   },
 });
+
+configureLogger({ quiet: !!v.quiet, verbose: !!v.verbose, debug: !!v.debug });
+ui.configure({ quiet: !!v.quiet, verbose: !!v.verbose, debug: !!v.debug });
+
+let interrompido = false;
+let sinalRecebido = "";
+for (const sig of ["SIGINT", "SIGTERM"] as const) {
+  process.once(sig, () => {
+    interrompido = true;
+    sinalRecebido = sig;
+    ui.error(`\n${sig} recebido — parando com segurança...`);
+  });
+}
+
+const flags = v as Record<string, unknown>;
+const aplicarSolicitado = (): boolean => !!v.apply && !v["dry-run"];
+let confirmacaoAplicacao = false;
+
+async function confirmarAplicacao(itens: number, bytes: number): Promise<boolean> {
+  if (!aplicarSolicitado()) return false;
+  if (v.yes || confirmacaoAplicacao) return true;
+  confirmacaoAplicacao = await confirmPrompt(
+    `Aplicar limpeza de ${itens} itens (${mb(bytes)} MB), sempre passando pela lixeira?`,
+  );
+  return confirmacaoAplicacao;
+}
+
+/** Menu inicial pensado para celular: uma escolha, sem perguntas em cascata. */
+async function aplicarMenuInicial(): Promise<void> {
+  const semFlags = process.argv.slice(2).length === 0;
+  if ((!semFlags && !v.menu) || !process.stdin.isTTY) return;
+  ui.box("Clean Select", [
+    "1  limpeza rápida",
+    "2  limpeza completa",
+    "3  só cache/temporários",
+    "4  só duplicatas",
+    "5  simulação (não apaga)",
+    "6  estatísticas",
+    "0  sair",
+  ]);
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  const escolha = (await rl.question("escolha: ")).trim();
+  rl.close();
+  if (escolha === "1") { flags["perfil"] = "diario"; flags["apply"] = true; }
+  else if (escolha === "2") { flags["perfil"] = "semanal"; flags["apply"] = true; }
+  else if (escolha === "3") { flags["only"] = "D,E,H,I"; flags["apply"] = true; }
+  else if (escolha === "4") { flags["dup"] = true; flags["auto"] = true; flags["apply"] = true; }
+  else if (escolha === "5") { flags["scan"] = true; flags["dry-run"] = true; }
+  else if (escolha === "6") { flags["stats"] = true; }
+  else process.exit(0);
+}
 
 async function loadRules(): Promise<Rules> {
   const r = JSON.parse(await readFile(RULES_FILE, "utf8")) as Rules;
@@ -99,6 +154,7 @@ async function runScan(root: string, ctx: ClassifyCtx, rules: Rules) {
   let seen = 0;
   const stats = await scan({
     root,
+    shouldStop: () => interrompido,
     // pula subárvores que nunca rendem achado nem dedupe (sessions, auth, creds...)
     skipDir: (rel, name) => SKIP_SCAN_DIRS.has(name.toLowerCase()),
     onDir: (rel, name) => {
@@ -111,7 +167,8 @@ async function runScan(root: string, ctx: ClassifyCtx, rules: Rules) {
       const parent = dirname(e.rel).replace(/\\/g, "/");
       dirSizes.set(parent, (dirSizes.get(parent) ?? 0) + e.size);
       info.filesIn.add(parent);
-      if (++seen % 20000 === 0) console.log(`  ...${seen} arquivos`);
+      seen++;
+      ui.progress("varrendo arquivos", seen);
       if (base === "package.json" || base === "tsconfig.json" || base === "requirements.txt") {
         pkgJsonDirs.add(parent);
         projectDirs.add(parent);
@@ -162,12 +219,12 @@ async function runScan(root: string, ctx: ClassifyCtx, rules: Rules) {
 
 /* =================== aplicação =================== */
 
-async function applyAll(findings: Finding[], root: string, rules: Rules, totalFiles: number, runId: string): Promise<void> {
+async function applyAll(findings: Finding[], root: string, rules: Rules, totalFiles: number, runId: string): Promise<{ removed: number; failed: number; freed: number; byLetter: Record<string, number> }> {
   checkFuses(findings.filter((f) => f.level !== "relatorio"), totalFiles, { maxBytes: cfg.fuseMaxGb * 1024 ** 3, maxPercent: cfg.fuseMaxPct }, !!v["confirmo-grande"]);
   const auto = findings.filter((f) => f.level === "auto" && f.letter !== "K");
   const conf = findings.filter((f) => f.level === "confirmar");
   const cwds = await runningCwds();
-  if (cwds.length) console.log(`bots rodando em: ${cwds.join(", ")} (projetos serão pulados)`);
+  if (cwds.length) ui.line(`bots rodando em: ${cwds.join(", ")} (projetos serão pulados)`);
 
   // --alvo N GB: para assim que o espaço livre atingir a meta
   const alvoBytes = v.alvo ? Number(v.alvo) * 1024 ** 3 : Infinity;
@@ -175,18 +232,28 @@ async function applyAll(findings: Finding[], root: string, rules: Rules, totalFi
   const reachedTarget = async () => (await freeNow()) >= alvoBytes;
 
   let freedTotal = 0;
+  let removedTotal = 0;
+  let failedTotal = 0;
   const freedByLetter: Record<string, number> = {};
   const doApply = async (list: Finding[]) => {
-    const r = await applyFindings(list, { cwds, root, runId });
+    const r = await applyFindings(list, { cwds, root, runId, shouldStop: async () => interrompido });
     freedTotal += r.freed;
+    removedTotal += r.removed;
+    failedTotal += r.failed;
     for (const [k, bytes] of Object.entries(r.byLetter)) {
       freedByLetter[k] = (freedByLetter[k] ?? 0) + bytes;
     }
-    console.log(`  removidos ${r.removed}, falhas ${r.failed}, ${mb(r.freed)} MB`);
+    ui.line(`  removidos ${r.removed}, falhas ${r.failed}, ${mb(r.freed)} MB`);
   };
 
+  const totalBytes = findings.filter((f) => f.level !== "relatorio").reduce((a, f) => a + f.size, 0);
+  if (!(await confirmarAplicacao(auto.length + conf.length, totalBytes))) {
+    ui.line("limpeza cancelada antes de apagar.");
+    return { removed: 0, failed: 0, freed: 0, byLetter: {} };
+  }
+
   if (auto.length && !(await reachedTarget())) {
-    console.log(`\n[auto] ${auto.length} itens, ${mb(auto.reduce((a, f) => a + f.size, 0))} MB`);
+    ui.line(`\n[auto] ${auto.length} itens, ${mb(auto.reduce((a, f) => a + f.size, 0))} MB`);
     await doApply(auto);
   }
   const byLetter = new Map<string, Finding[]>();
@@ -196,11 +263,10 @@ async function applyAll(findings: Finding[], root: string, rules: Rules, totalFi
     byLetter.set(f.letter, a);
   }
   for (const [L, arr] of byLetter) {
-    if (await reachedTarget()) { console.log(`\nalvo ${v.alvo}GB atingido — parando.`); break; }
+    if (await reachedTarget()) { ui.line(`\nalvo ${v.alvo}GB atingido — parando.`); break; }
     const bytes = arr.reduce((a, f) => a + f.size, 0);
-    console.log(`\n[confirmar] ${L} — ${LETTER_NAMES[L] ?? ""}: ${arr.length} itens, ${mb(bytes)} MB`);
-    if (await confirmPrompt(`aplicar categoria ${L}?`)) await doApply(arr);
-    else console.log("  pulado.");
+    ui.line(`\n[confirmar] ${L} — ${LETTER_NAMES[L] ?? ""}: ${arr.length} itens, ${mb(bytes)} MB`);
+    await doApply(arr);
   }
   await recordRun({
     date: new Date().toISOString(),
@@ -210,6 +276,7 @@ async function applyAll(findings: Finding[], root: string, rules: Rules, totalFi
   try {
     await writeFile(REPORT_FILE, printFindings(findings, Number(v.top ?? cfg.topN)));
   } catch { /* fora do Android: ignora */ }
+  return { removed: removedTotal, failed: failedTotal, freed: freedTotal, byLetter: freedByLetter };
 }
 
 /* =================== subcomandos simples =================== */
@@ -219,11 +286,11 @@ async function editIgnore(add?: string, del?: string): Promise<void> {
   if (add) cur.add(add);
   if (del) cur.delete(del);
   await writeFile(IGNORE_FILE, JSON.stringify({ ignore: [...cur] }, null, 2));
-  console.log(`ignore.json: ${cur.size} entradas.`);
+  ui.line(`ignore.json: ${cur.size} entradas.`);
 }
 
 async function doctor(root: string): Promise<void> {
-  const ok = (b: boolean, msg: string) => console.log(`${b ? "OK " : "FALHA"} ${msg}`);
+  const ok = (b: boolean, msg: string) => ui.line(`${b ? "OK " : "FALHA"} ${msg}`);
   const [maj, min] = process.versions.node.split(".").map(Number);
   ok(maj > 22 || (maj === 22 && min >= 18), `node ${process.versions.node} (precisa 22.18+)`);
   try {
@@ -249,50 +316,51 @@ async function doctor(root: string): Promise<void> {
   }
   const d = await diskInfo(root);
   ok(d.source !== "none", `espaço livre: ${sizeFmt(d.free)} / total ${sizeFmt(d.total)} [${d.source}]`);
-  console.log(`lixeira: ${mb(await trashSize())} MB`);
+  ui.line(`lixeira: ${mb(await trashSize())} MB`);
 }
 
 /* =================== main =================== */
 
 async function main(): Promise<void> {
+  await aplicarMenuInicial();
   const root = resolve(String(v.root ?? DEFAULT_ROOT)).replace(/\\/g, "/");
   const rules = await loadRules();
   await purgeOldTrash();
 
   // subcomandos que não varrem
-  if (v.help) { console.log(HELP); return; }
+  if (v.help) { ui.line(HELP); return; }
   if (v.doctor) return doctor(root);
-  if (v.stats) return void console.log(await statsReport());
+  if (v.stats) return void ui.line(await statsReport());
   if (v.status) {
     try {
       const j = JSON.parse(await readFile(join(CS_HOME, "daemon.json"), "utf8"));
-      console.log("== daemon (heartbeat) ==");
-      for (const [k, val] of Object.entries(j)) console.log(`  ${k.padEnd(14)} ${val}`);
+      ui.line("== daemon (heartbeat) ==");
+      for (const [k, val] of Object.entries(j)) ui.line(`  ${k.padEnd(14)} ${val}`);
       const age = Date.now() - new Date(j.at).getTime();
-      console.log(age < 5 * 60_000 ? "\ndaemon VIVO (heartbeat <5min)" : `\ndaemon possivelmente morto (heartbeat há ${Math.round(age / 60000)}min)`);
+      ui.line(age < 5 * 60_000 ? "\ndaemon VIVO (heartbeat <5min)" : `\ndaemon possivelmente morto (heartbeat há ${Math.round(age / 60000)}min)`);
     } catch {
-      console.log("daemon nunca rodou neste HOME (sem daemon.json).");
+      ui.line("daemon nunca rodou neste HOME (sem daemon.json).");
     }
     return;
   }
-  if (v["refresh-map"]) { await refreshMap(root); console.log("mapa regenerado em reference/."); return; }
+  if (v["refresh-map"]) { await refreshMap(root); ui.line("mapa regenerado em reference/."); return; }
   if (v["diff-map"]) {
     const novos = await diffMap(root);
-    console.log(novos.length ? `pastas novas (revisar):\n${novos.map((d) => "  " + d).join("\n")}` : "nenhuma pasta nova.");
+    ui.line(novos.length ? `pastas novas (revisar):\n${novos.map((d) => "  " + d).join("\n")}` : "nenhuma pasta nova.");
     return;
   }
   if (v.restore !== undefined) {
     const okv = await restore(String(v.restore));
-    console.log(okv ? "restaurado." : "não encontrado. Ids:");
-    if (!okv) for (const e of await listTrash()) console.log(`  ${e.id}  ${e.original}`);
+    ui.line(okv ? "restaurado." : "não encontrado. Ids:");
+    if (!okv) for (const e of await listTrash()) ui.line(`  ${e.id}  ${e.original}`);
     return;
   }
-  if (v["empty-trash"]) { console.log(`lixeira esvaziada: ${mb(await emptyTrash())} MB`); return; }
+  if (v["empty-trash"]) { ui.line(`lixeira esvaziada: ${mb(await emptyTrash())} MB`); return; }
   if (v.desfazer) {
     const runId = await lastRunId();
-    if (!runId) { console.log("nenhuma execução com itens na lixeira."); return; }
+    if (!runId) { ui.line("nenhuma execução com itens na lixeira."); return; }
     const r = await restoreRun(runId);
-    console.log(`desfeito: ${r.ok} itens restaurados${r.fail ? `, ${r.fail} falhas` : ""} (run ${runId})`);
+    ui.line(`desfeito: ${r.ok} itens restaurados${r.fail ? `, ${r.fail} falhas` : ""} (run ${runId})`);
     return;
   }
   if (v.ignore !== undefined || v.unignore !== undefined) return editIgnore(v.ignore as string, v.unignore as string);
@@ -309,9 +377,9 @@ async function main(): Promise<void> {
         `termux-wake-lock\n` +
         `cd "${BASE}" && sh ./watchdog.sh >> ${home}/.clean_select/watchdog.out 2>&1 &\n`);
       await chmod(boot, 0o755);
-      console.log(`boot instalado: ${boot} (watchdog sobe junto com o Termux)`);
+      ui.line(`boot instalado: ${boot} (watchdog sobe junto com o Termux)`);
     } catch {
-      console.log("sem Termux:Boot — o daemon pode ser iniciado manualmente com --daemon");
+      ui.line("sem Termux:Boot — o daemon pode ser iniciado manualmente com --daemon");
     }
     // 2) job diário (madrugada) + semanal (domingo) via termux-job-scheduler
     try {
@@ -319,12 +387,12 @@ async function main(): Promise<void> {
       await exec("termux-job-scheduler", ["--script", join(BASE, "run-semanal.sh"), "--period-ms", "604800000", "--persisted", "true"]);
       // watchdog de plantão: a cada hora ressuscita o daemon se ele morreu
       await exec("termux-job-scheduler", ["--script", join(BASE, "check-alive.sh"), "--period-ms", "3600000", "--persisted", "true"]);
-      console.log("agendas instaladas: diária, semanal e check-alive (1h).");
+      ui.line("agendas instaladas: diária, semanal e check-alive (1h).");
     } catch {
-      console.log("termux-job-scheduler ausente — instale o app Termux:API. " +
+      ui.line("termux-job-scheduler ausente — instale o app Termux:API. " +
         "Enquanto isso, watchdog.sh já recoloca o daemon se ele cair.");
     }
-    console.log("resumo: watchdog.sh recoloca o daemon a cada queda; " +
+    ui.line("resumo: watchdog.sh recoloca o daemon a cada queda; " +
       "check-alive.sh ressuscita se até o watchdog morrer; boot sobe tudo.");
     return;
   }
@@ -368,11 +436,11 @@ async function main(): Promise<void> {
   if (v.explicar !== undefined) {
     const target = normRel(String(v.explicar)).replace(new RegExp(`^${root.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/?`), "");
     const prot = protectedReason(target);
-    if (prot) { console.log(`${target}: PROTEGIDO — ${prot}`); return; }
+    if (prot) { ui.line(`${target}: PROTEGIDO — ${prot}`); return; }
     const ctx = await makeCtx();
     const fake: FileEntry = { path: join(root, target), rel: target, size: 1, mtimeMs: Date.now() - 1e10 };
     const f = classifyFile(fake, ctx);
-    console.log(f ? `${target}: regra ${f.ruleId} [${f.level}] letra ${f.letter}` : `${target}: nenhuma regra (fica de fora)`);
+    ui.line(f ? `${target}: regra ${f.ruleId} [${f.level}] letra ${f.letter}` : `${target}: nenhuma regra (fica de fora)`);
     return;
   }
 
@@ -405,26 +473,33 @@ async function main(): Promise<void> {
     });
   }
 
-  // primeira execução: --apply bloqueado até existir relatório prévio
-  if (v.apply && (await loadHistory()).length === 0) {
-    console.error("primeira execução: rode um dry-run antes (--scan). --apply bloqueado.");
-    process.exit(2);
-  }
+  // --apply sempre mostra a simulação antes da confirmação única; dry-run continua sendo o padrão sem a flag.
 
-  const release = v.apply ? await acquireLock() : async () => {};
+  const release = aplicarSolicitado() ? await acquireLock() : async () => {};
   const started = Date.now();
   try {
     const ctx = await makeCtx();
     const { stats, findings, dedupeCandidates, topFiles, projectDirs, dirSizes, ms } = await runScan(root, ctx, rules);
-    console.log(scanSummary(stats, ms));
+    ui.endProgress();
+    ui.line(scanSummary(stats, ms));
+    if (interrompido) {
+      ui.line("\n== resumo parcial ==", "always");
+      ui.summary([
+        ["analisados", `${stats.files} arquivos / ${stats.dirs} pastas`],
+        ["achados", `${findings.length} itens até agora`],
+        ["erros", `${stats.ignored} ignorados`],
+        ["sinal", sinalRecebido],
+      ]);
+      process.exit(130);
+    }
 
     // L: top maiores arquivos + tamanho por projeto
     const topN = Number(v.top ?? cfg.topN);
     if (topFiles.length) {
       const list = topFiles.slice(0, Math.max(topN, 50));
-      console.log(`\n== L — maiores arquivos (50MB+) ==`);
+      ui.line(`\n== L — maiores arquivos (50MB+) ==`);
       list.forEach((f, i) => {
-        console.log(`  ${String(i + 1).padStart(3)}  ${mb(f.size).padStart(9)} MB  ${f.rel}`);
+        ui.line(`  ${String(i + 1).padStart(3)}  ${mb(f.size).padStart(9)} MB  ${f.rel}`);
       });
       if (v.interativo && process.stdin.isTTY) {
         const rl = createInterface({ input: process.stdin, output: process.stdout });
@@ -434,14 +509,14 @@ async function main(): Promise<void> {
         const runId = `manual-${Date.now().toString(36)}`;
         for (const n of picks) {
           const f = list[n - 1];
-          if (protectedReason(f.rel)) { console.log(`  ${f.rel}: protegido, ignorado`); continue; }
+          if (protectedReason(f.rel)) { ui.line(`  ${f.rel}: protegido, ignorado`); continue; }
           const id = await toTrash(f.path, { run: runId });
-          console.log(id ? `  -> lixeira ${id}` : `  falhou ${f.rel}`);
+          ui.line(id ? `  -> lixeira ${id}` : `  falhou ${f.rel}`);
         }
       }
     }
     const projRows = projectSizes(dirSizes, topN);
-    if (projRows.length) console.log(`\n== L — tamanho por projeto ==\n${projRows.join("\n")}`);
+    if (projRows.length) ui.line(`\n== L — tamanho por projeto ==\n${projRows.join("\n")}`);
 
     // C: espelhos de pasta comparados por hash
     if (!ctx.only || ctx.only.has("C")) {
@@ -449,7 +524,7 @@ async function main(): Promise<void> {
       for (const [a, b] of MIRROR_PAIRS) {
         const r = await compareDirs(root, a, b);
         if (!r) continue;
-        console.log(`== C ==  ${mirrorLine(r)}`);
+        ui.line(`== C ==  ${mirrorLine(r)}`);
         if (r.safeToRemove) {
           mirrorFindings.push({
             path: join(root, b), rel: b, size: 0, mtimeMs: 0,
@@ -458,17 +533,21 @@ async function main(): Promise<void> {
         }
       }
       const ov = await overlapReport(root, "download/received from pc/hanork", "download/hanork-beta");
-      if (ov) console.log(`== C ==  ${ov}`);
+      if (ov) ui.line(`== C ==  ${ov}`);
       findings.push(...mirrorFindings);
     }
 
     const actionable = findings.filter((f) => f.level !== "relatorio");
     const reportOnly = findings.filter((f) => f.level === "relatorio");
-    console.log(printFindings(findings, topN));
-    console.log(`\ntotal sugerido: ${actionable.length} itens, ${mb(actionable.reduce((a, f) => a + f.size, 0))} MB` +
+    ui.line(printFindings(findings, topN));
+    ui.line(`\ntotal sugerido: ${actionable.length} itens, ${mb(actionable.reduce((a, f) => a + f.size, 0))} MB` +
       ` | relatório-only: ${reportOnly.length}`);
 
     const runId = `run-${Date.now().toString(36)}`;
+    let dupRemoved = 0;
+    let dupFailed = 0;
+    let dupFreed = 0;
+    let dupGroups = 0;
 
     // M: dedupe
     if (v.dup || v.auto || PROFILES[String(v.perfil ?? "")]?.dupAuto) {
@@ -479,10 +558,12 @@ async function main(): Promise<void> {
         auto: !!v.auto || !!perfil?.dupAuto,
         autoFull: !!cfg.dedupeAutoFull,
         projectDirs,
-        onProgress: (m) => console.log(m),
+        onProgress: (m) => ui.progress(m, 0),
       });
-      console.log(printDupReport(groups));
-      if (v.apply) {
+      dupGroups = groups.length;
+      ui.endProgress();
+      ui.line(printDupReport(groups));
+      if (aplicarSolicitado()) {
         const dupFindings: Finding[] = [];
         const meta = new Map<string, { hash: string; keptOriginal: string }>();
         for (const g of groups) {
@@ -494,10 +575,13 @@ async function main(): Promise<void> {
             meta.set(f.path, { hash: g.hash, keptOriginal: g.keep!.path });
           }
         }
-        if (v.auto || (await confirmPrompt(`remover ${dupFindings.length} duplicados (ver top-20 acima)?`))) {
+        if (await confirmarAplicacao(dupFindings.length + actionable.length, dupFindings.reduce((a, f) => a + f.size, 0) + actionable.reduce((a, f) => a + f.size, 0))) {
           const cwds = await runningCwds();
-          const r = await applyFindings(dupFindings, { meta: (f) => meta.get(f.path) ?? {}, cwds, root, runId });
-          console.log(`dedupe: ${r.removed} removidos, ${mb(r.freed)} MB liberados.`);
+          const r = await applyFindings(dupFindings, { meta: (f) => meta.get(f.path) ?? {}, cwds, root, runId, shouldStop: async () => interrompido });
+          dupRemoved = r.removed;
+          dupFailed = r.failed;
+          dupFreed = r.freed;
+          ui.line(`dedupe: ${r.removed} removidos, ${mb(r.freed)} MB liberados.`);
         }
       }
     }
@@ -508,25 +592,38 @@ async function main(): Promise<void> {
     const newSizes = new Map<string, number>();
     for (const [d, s] of dirSizes) newSizes.set(`${prefix}/${d}`, s);
     const alerts = growthAlerts(oldSizes, newSizes, cfg.growthAlertMb);
-    if (alerts.length) console.log(`\n!! crescimento >500MB/7d:\n${alerts.map((a) => "  " + a).join("\n")}`);
+    if (alerts.length) ui.line(`\n!! crescimento >500MB/7d:\n${alerts.map((a) => "  " + a).join("\n")}`);
 
-    if (!v.apply) {
-      console.log("\ndry-run. Use --apply para executar (pede confirmação por categoria).");
+    if (!aplicarSolicitado()) {
+      ui.line("\ndry-run. Use --apply para executar; --yes confirma uma única vez.");
       return;
     }
-    await applyAll(actionable, root, rules, stats.files, runId);
+    const aplicado = await applyAll(actionable, root, rules, stats.files, runId);
     const after = await diskInfo(root);
-    if (after.source !== "none") console.log(`espaço livre agora: ${sizeFmt(after.free)}`);
-    console.log(`concluído em ${((Date.now() - started) / 1000).toFixed(1)}s`);
+    const duracao = ((Date.now() - started) / 1000).toFixed(1);
+    ui.line("\n== resumo final ==", "always");
+    ui.summary([
+      ["analisados", `${stats.files} arquivos / ${stats.dirs} pastas`],
+      ["removidos", `${aplicado.removed + dupRemoved} itens (${mb(aplicado.freed + dupFreed)} MB)`],
+      ["duplicatas", `${dupRemoved} cópias em ${dupGroups} grupos`],
+      ["erros", `${aplicado.failed + dupFailed}`],
+      ["espaço livre", after.source !== "none" ? sizeFmt(after.free) : "não verificado"],
+      ["tempo", `${duracao}s`],
+    ]);
+    await logger.info("resumo da limpeza", {
+      analisados: stats.files, removidos: aplicado.removed + dupRemoved,
+      liberadoBytes: aplicado.freed + dupFreed, erros: aplicado.failed + dupFailed, duracaoMs: Date.now() - started,
+    });
   } catch (e) {
     if (e instanceof FuseError) {
-      console.error(`ABORTADO — ${e.message}`);
+      ui.error(`ABORTADO — ${e.message}`);
       process.exit(3);
     }
     throw e;
   } finally {
     await release();
     await log(`run done root=${root}`);
+    await logger.info("execução finalizada", { root, apply: aplicarSolicitado() });
   }
 }
 
@@ -534,9 +631,14 @@ const HELP = `clean-select — limpador seguro p/ Termux (dry-run por padrão)
 
 uso: node src/main.ts [--scan] [--apply] [flags]
 
+  --menu                                        abre o menu visual interativo
   --perfil diario|semanal|profundo|emergencia   perfil de limpeza
   --only A,D,M / --skip B                       filtra letras de regra
   --dup [--auto] [--apply]                      deduplicação (M)
+  --yes                                         confirma a limpeza uma única vez
+  --dry-run                                     simula sem apagar (padrão)
+  --verbose / --debug                           detalha a saída
+  --quiet                                       só erros essenciais
   --prune-modules                               poda dentro de node_modules (A2)
   --agressivo                                   habilita regras [AGR]
   --root <pasta>                                raiz alternativa (testes)

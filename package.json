@@ -30,6 +30,6 @@
     "dup": "node src/main.ts --dup",
     "daemon": "node src/main.ts --daemon",
     "stats": "node src/main.ts --stats",
-    "test": "node --test test/"
+    "test": "node --test test/*.ts"
   }
 }

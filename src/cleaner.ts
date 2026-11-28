@@ -53,7 +53,8 @@ export async function runningCwds(): Promise<string[]> {
       try {
         const name = (await readFile(`/proc/${pid}/comm`, "utf8")).trim();
         if (!/node|python/i.test(name)) continue;
-        out.push(await readlink(`/proc/${pid}/cwd`));
+        const cwd = await readlink(`/proc/${pid}/cwd`);
+        if (cwd !== "/" && cwd.length > 2) out.push(cwd);
       } catch { /* sem acesso */ }
     }
   } catch { /* /proc inexistente (Windows etc.) */ }
@@ -62,7 +63,10 @@ export async function runningCwds(): Promise<string[]> {
 
 export function underRunningProject(rel: string, cwds: string[], root: string): boolean {
   const abs = `${root}/${rel}`.replace(/\\/g, "/");
-  return cwds.some((c) => abs.startsWith(c.replace(/\\/g, "/")));
+  return cwds.some((c) => {
+    const base = c.replace(/\\/g, "/").replace(/\/$/, "");
+    return base.length > 2 && (abs === base || abs.startsWith(base + "/"));
+  });
 }
 
 /** Reconfirma no disco antes de remover. */
