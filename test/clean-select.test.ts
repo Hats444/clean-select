@@ -198,3 +198,15 @@ test("proteção de projeto rodando: cwd raiz nunca protege o armazenamento inte
   assert.equal(underRunningProject("Download/a.tmp", ["/"], "/sdcard"), false);
   assert.equal(underRunningProject("proj/file.tmp", ["/sdcard/proj"], "/sdcard"), true);
 });
+
+
+test("resumo compacto não lista um arquivo por linha", async () => {
+  const { summarizeFindings } = await import("../src/report.ts");
+  const findings: Finding[] = Array.from({ length: 30 }, (_, i) => ({
+    path: `/x/${i}`, rel: `Download/${i}.tmp`, size: 1, mtimeMs: 0,
+    ruleId: "I", letter: "I", level: "auto",
+  }));
+  const out = summarizeFindings(findings);
+  assert.ok(out.includes("30 itens"));
+  assert.ok(!out.includes("Download/1.tmp"));
+});

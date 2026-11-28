@@ -143,7 +143,7 @@ const PROFILES: Record<string, { only?: string[]; aggressive?: boolean; dupAuto?
 
 function letterSet(s?: string): Set<string> | undefined {
   if (!s) return undefined;
-  return new Set(s.toUpperCase().split(/[,; ]*/).filter(Boolean));
+  return new Set(s.toUpperCase().split(/[,; ]+/).filter(Boolean));
 }
 
 /* =================== varredura + classificação =================== */
