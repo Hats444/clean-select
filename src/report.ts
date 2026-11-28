@@ -29,6 +29,21 @@ export function printFindings(findings: Finding[], top = 10): string {
   return lines.join("\n");
 }
 
+/** Resumo compacto por categoria: terminal mostra isso; detalhes ficam no relatório/arquivo. */
+export function summarizeFindings(findings: Finding[]): string {
+  const byLetter = new Map<string, Finding[]>();
+  for (const f of findings) {
+    const a = byLetter.get(f.letter) ?? [];
+    a.push(f);
+    byLetter.set(f.letter, a);
+  }
+  const rows = [...byLetter.entries()].sort().map(([L, arr]) => {
+    const bytes = arr.reduce((a, f) => a + f.size, 0);
+    return `  ${L.padEnd(2)} ${(LETTER_NAMES[L] ?? "").padEnd(24)} ${String(arr.length).padStart(5)} itens  ${mb(bytes).padStart(9)} MB`;
+  });
+  return rows.length ? ["== categorias encontradas ==", ...rows].join("\n") : "nenhum achado.";
+}
+
 export function printDupReport(groups: DupGroup[], top = 20): string {
   const actionable = groups.filter((g) => g.remove.length > 0);
   const freed = actionable.reduce((a, g) => a + g.size * g.remove.length, 0);

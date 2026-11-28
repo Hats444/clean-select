@@ -18,7 +18,7 @@ import { findDuplicates } from "./dedupe.ts";
 import { emptyTrash, lastRunId, listTrash, log, purgeOldTrash, restore, restoreRun, toTrash, trashSize } from "./trash.ts";
 import { createInterface } from "node:readline/promises";
 import { MIRROR_PAIRS, compareDirs, mirrorLine, overlapReport, projectSizes } from "./mirrors.ts";
-import { LETTER_NAMES, printDupReport, printFindings, scanSummary } from "./report.ts";
+import { LETTER_NAMES, printDupReport, printFindings, scanSummary, summarizeFindings } from "./report.ts";
 import { recordRun, statsReport, growthAlerts } from "./stats.ts";
 import { diffMap, loadSizes, refreshMap } from "./map.ts";
 import { remoteLoop } from "./remote.ts";
@@ -120,6 +120,17 @@ async function loadIgnore(): Promise<string[]> {
     return (JSON.parse(await readFile(IGNORE_FILE, "utf8")) as { ignore: string[] }).ignore ?? [];
   } catch {
     return [];
+  }
+}
+
+async function writeReport(texto: string): Promise<string> {
+  try {
+    await writeFile(REPORT_FILE, texto);
+    return REPORT_FILE;
+  } catch {
+    const fallback = join(CS_HOME, "clean_select_relatorio.txt");
+    try { await writeFile(fallback, texto); } catch { /* relatório nunca quebra o fluxo */ }
+    return fallback;
   }
 }
 
@@ -497,9 +508,9 @@ async function main(): Promise<void> {
     const topN = Number(v.top ?? cfg.topN);
     if (topFiles.length) {
       const list = topFiles.slice(0, Math.max(topN, 50));
-      ui.line(`\n== L — maiores arquivos (50MB+) ==`);
+      ui.line(`\n== L — maiores arquivos (50MB+) ==`, "detail");
       list.forEach((f, i) => {
-        ui.line(`  ${String(i + 1).padStart(3)}  ${mb(f.size).padStart(9)} MB  ${f.rel}`);
+        ui.line(`  ${String(i + 1).padStart(3)}  ${mb(f.size).padStart(9)} MB  ${f.rel}`, "detail");
       });
       if (v.interativo && process.stdin.isTTY) {
         const rl = createInterface({ input: process.stdin, output: process.stdout });
@@ -516,7 +527,7 @@ async function main(): Promise<void> {
       }
     }
     const projRows = projectSizes(dirSizes, topN);
-    if (projRows.length) ui.line(`\n== L — tamanho por projeto ==\n${projRows.join("\n")}`);
+    if (projRows.length) ui.line(`\n== L — tamanho por projeto ==\n${projRows.join("\n")}`, "detail");
 
     // C: espelhos de pasta comparados por hash
     if (!ctx.only || ctx.only.has("C")) {
@@ -539,7 +550,11 @@ async function main(): Promise<void> {
 
     const actionable = findings.filter((f) => f.level !== "relatorio");
     const reportOnly = findings.filter((f) => f.level === "relatorio");
-    ui.line(printFindings(findings, topN));
+    const detalhado = printFindings(findings, topN);
+    const reportPath = await writeReport(detalhado);
+    ui.line(summarizeFindings(findings));
+    ui.line(`detalhes dos arquivos: ${reportPath}`);
+    ui.line(printFindings(findings, topN), "detail");
     ui.line(`\ntotal sugerido: ${actionable.length} itens, ${mb(actionable.reduce((a, f) => a + f.size, 0))} MB` +
       ` | relatório-only: ${reportOnly.length}`);
 
@@ -561,8 +576,13 @@ async function main(): Promise<void> {
         onProgress: (m) => ui.progress(m, 0),
       });
       dupGroups = groups.length;
+      if (groups.length) {
+        const removiveis = groups.reduce((a, g) => a + g.remove.length, 0);
+        const livre = groups.reduce((a, g) => a + g.size * g.remove.length, 0);
+        ui.line(`== M — duplicados == ${groups.length} grupos, ${removiveis} removíveis, ${mb(livre)} MB`);
+      }
       ui.endProgress();
-      ui.line(printDupReport(groups));
+      ui.line(printDupReport(groups), "detail");
       if (aplicarSolicitado()) {
         const dupFindings: Finding[] = [];
         const meta = new Map<string, { hash: string; keptOriginal: string }>();
