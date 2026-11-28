@@ -44,6 +44,20 @@ export function accountOf(rel: string): string | undefined {
   return m?.[2];
 }
 
+async function mapLimit<T, R>(items: readonly T[], limit: number, worker: (item: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = new Array(items.length);
+  let next = 0;
+  async function run(): Promise<void> {
+    for (;;) {
+      const i = next++;
+      if (i >= items.length) return;
+      out[i] = await worker(items[i]);
+    }
+  }
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, run));
+  return out;
+}
+
 async function partialHash(path: string, size: number): Promise<string> {
   const h = createHash("sha256");
   h.update(String(size));
@@ -174,9 +188,11 @@ export async function findDuplicates(files: FileEntry[], opts: DupOptions): Prom
     if (arr.length < 2) continue;
     // 2) hash parcial
     const byPartial = new Map<string, DupFile[]>();
-    for (const f of arr) {
-      let ph: string;
-      try { ph = await partialHash(f.path, f.size); } catch { continue; }
+    const partials = await mapLimit(arr, Math.min(8, cfg.scanConcurrency), async (f) => {
+      try { return { f, ph: await partialHash(f.path, f.size) }; } catch { return { f, ph: "" }; }
+    });
+    for (const { f, ph } of partials) {
+      if (ph === "") continue;
       const a2 = byPartial.get(ph) ?? [];
       a2.push(f);
       byPartial.set(ph, a2);
@@ -186,16 +202,20 @@ export async function findDuplicates(files: FileEntry[], opts: DupOptions): Prom
       // 3) sha256 completo por stream, separando por conta (nunca cruzar contas)
       const byHash = new Map<string, DupFile[]>();
       let hashed = 0;
-      for (const f of parr) {
-        let h: string;
+      const hashes = await mapLimit(parr, Math.min(8, cfg.scanConcurrency), async (f) => {
         const key = f.path;
         const c = idx[key];
-        if (c && c.size === f.size && c.mtime === f.mtimeMs) {
-          h = c.hash;
-        } else {
-          try { h = await fullHash(f.path); } catch { continue; }
-          idx[key] = { size: f.size, mtime: f.mtimeMs, hash: h };
+        if (c && c.size === f.size && c.mtime === f.mtimeMs) return { f, h: c.hash };
+        try {
+          const h = await fullHash(f.path);
+          return { f, h };
+        } catch {
+          return { f, h: "" };
         }
+      });
+      for (const { f, h } of hashes) {
+        if (h === "") continue;
+        idx[f.path] = { size: f.size, mtime: f.mtimeMs, hash: h };
         if (++hashed % 2000 === 0) opts.onProgress?.(`dedupe: ${hashed} hashes calculados`);
         const k2 = `${f.account ?? "-"}:${h}`;
         const a3 = byHash.get(k2) ?? [];
@@ -234,11 +254,10 @@ export async function findDuplicates(files: FileEntry[], opts: DupOptions): Prom
   for (const g of groups) {
     if (!g.keep || g.reportOnly) continue;
     const verified: DupFile[] = [];
-    for (const f of g.remove) {
-      try {
-        if (await sameBytes(f.path, g.keep.path)) verified.push(f);
-      } catch { /* some da lista se não deu p/ comparar */ }
-    }
+    const checks = await mapLimit(g.remove, 4, async (f) => {
+      try { return { f, ok: await sameBytes(f.path, g.keep!.path) }; } catch { return { f, ok: false }; }
+    });
+    for (const x of checks) if (x.ok) verified.push(x.f);
     g.remove = verified;
   }
 

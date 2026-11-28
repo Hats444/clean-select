@@ -187,3 +187,14 @@ test("lixeira: funciona com pastas (A1 node_modules, pastas vazias)", async () =
   assert.ok(await restore(id!));
   assert.equal(await readFile(join(dir, "arquivo.txt"), "utf8"), "conteudo");
 });
+
+test("scanner: cancelamento por sinal para sem derrubar", async () => {
+  const st = await scan({ root, minFileAgeMs: 0, shouldStop: () => true, onFile: () => {} });
+  assert.equal(st.files, 0);
+});
+
+test("proteção de projeto rodando: cwd raiz nunca protege o armazenamento inteiro", async () => {
+  const { underRunningProject } = await import("../src/cleaner.ts");
+  assert.equal(underRunningProject("Download/a.tmp", ["/"], "/sdcard"), false);
+  assert.equal(underRunningProject("proj/file.tmp", ["/sdcard/proj"], "/sdcard"), true);
+});
