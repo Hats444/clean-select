@@ -1,40 +1,57 @@
 # Clean Select
 
-![test](https://github.com/Hats444/clean-select/actions/workflows/test.yml/badge.svg)
+Limpador profissional para Android/Termux: temporários, caches, logs, sobras de apps e duplicatas.
+TypeScript/Node.js **sem dependências externas** e sem `node_modules` do próprio projeto.
 
-Limpador de arquivos inúteis, temporários, caches e duplicados para Android (Termux).
-TypeScript/Node.js **sem nenhuma dependência** — roda com type stripping nativo.
-Guia completo em [`COMO-USAR.md`](COMO-USAR.md).
-
-## Instalação (no Termux)
+## Instalar no Termux
 
 ```sh
 pkg install nodejs termux-api
 termux-setup-storage
 cd clean-select
-node src/main.ts --doctor     # valida o ambiente
-node src/main.ts --scan       # dry-run: só mostra o que seria limpo
+node src/main.ts --doctor
 ```
 
-## Uso
+## Usar
 
 ```sh
-node src/main.ts --scan                 # relatório completo, não apaga nada
-node src/main.ts --apply                # aplica com confirmação por categoria
-node src/main.ts --perfil diario        # caches, logs, temps + dedupe --auto
-node src/main.ts --perfil semanal       # + poda de node_modules e rotação de backups
-node src/main.ts --perfil profundo --agressivo
-node src/main.ts --dup                  # relatório de duplicados
-node src/main.ts --dup --auto --apply   # remove duplicados só em zonas seguras
-node src/main.ts --restore <id>         # volta item da lixeira
-node src/main.ts --explicar <caminho>   # qual regra pegaria / por que é protegido
-node src/main.ts --stats                # histórico e tendência
+node src/main.ts                 # menu visual interativo
+node src/main.ts --scan          # simulação: não apaga nada
+node src/main.ts --apply         # mostra a simulação e pede UMA confirmação
+node src/main.ts --apply --yes   # aplica sem perguntar
+node src/main.ts --perfil diario --apply
+node src/main.ts --dup --auto --apply
+node src/main.ts --restore <id>
+node src/main.ts --stats
 ```
+
+Flags principais: `--dry-run`, `--yes`, `--verbose`, `--debug`, `--quiet`,
+`--only=<letras>`, `--skip=<letras>`, `--root=<pasta>`, `--menu`.
+
+## Saída limpa
+
+- Dry-run é o padrão.
+- O terminal mostra uma linha de progresso atualizada no lugar, sem uma linha por arquivo.
+- O resumo final mostra analisados, removidos, espaço liberado, duplicatas, erros e tempo.
+- Detalhes por arquivo ficam em relatório; logs detalhados ficam em
+  `~/.clean_select/logs/AAAA-MM-DD.log` com retenção de 7 dias.
+- Cores ANSI próprias; respeita `NO_COLOR` e desativa animação fora de TTY.
 
 ## Segurança
 
-- Dry-run por padrão; a primeira execução nunca aceita `--apply`.
-- Toda remoção vai para `~/.clean_select/trash` (7 dias, restaurável).
-- Intocáveis hardcoded (sessões, bancos, `.git`, DCIM/Camera, código, WhatsApp Sent/Private).
-- Fusíveis: >5 GB ou >20% dos arquivos aborta sem `--confirmo-grande`; lockfile; rechecagem no disco.
-- `reference/dirs.txt` é o mapa real do celular — as regras usam padrões glob, nunca caminhos inventados.
+- Tudo que é removido passa por `~/.clean_select/trash` antes da exclusão definitiva.
+- Sessões, credenciais, bancos ativos, `.git`, código, DCIM/Camera e dados essenciais são intocáveis.
+- Symlinks nunca são seguidos; erros `EACCES/ENOENT/EBUSY` são contados e não derrubam o programa.
+- Lock impede duas execuções simultâneas; `SIGINT/SIGTERM` param com resumo parcial.
+- Duplicatas passam por tamanho → hash parcial → hash completo → comparação byte a byte.
+
+## Regras
+
+As regras ficam em `rules.json`, separadas da lógica. `reference/dirs.txt` é o mapa real de
+pastas do armazenamento usado para calibrar categorias. Guia completo: [`COMO-USAR.md`](COMO-USAR.md).
+
+## Testes
+
+```sh
+node --test test/*.ts
+```
