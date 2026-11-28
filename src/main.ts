@@ -68,6 +68,7 @@ for (const sig of ["SIGINT", "SIGTERM"] as const) {
     interrompido = true;
     sinalRecebido = sig;
     ui.error(`\n${sig} recebido — parando com segurança...`);
+    setTimeout(() => process.exit(sig === "SIGINT" ? 130 : 143), 1_000).unref();
   });
 }
 
@@ -103,7 +104,7 @@ async function aplicarMenuInicial(): Promise<void> {
   if (escolha === "1") { flags["perfil"] = "diario"; flags["apply"] = true; }
   else if (escolha === "2") { flags["perfil"] = "semanal"; flags["apply"] = true; }
   else if (escolha === "3") { flags["only"] = "D,E,H,I"; flags["apply"] = true; }
-  else if (escolha === "4") { flags["dup"] = true; flags["auto"] = true; flags["apply"] = true; }
+  else if (escolha === "4") { flags["dup"] = true; flags["auto"] = true; flags["only"] = "M"; flags["apply"] = true; }
   else if (escolha === "5") { flags["scan"] = true; flags["dry-run"] = true; }
   else if (escolha === "6") { flags["stats"] = true; }
   else process.exit(0);
@@ -596,6 +597,7 @@ async function main(): Promise<void> {
           }
         }
         if (await confirmarAplicacao(dupFindings.length + actionable.length, dupFindings.reduce((a, f) => a + f.size, 0) + actionable.reduce((a, f) => a + f.size, 0))) {
+          checkFuses([...dupFindings, ...actionable].filter((f) => f.level !== "relatorio"), stats.files, { maxBytes: cfg.fuseMaxGb * 1024 ** 3, maxPercent: cfg.fuseMaxPct }, !!v["confirmo-grande"]);
           const cwds = await runningCwds();
           const r = await applyFindings(dupFindings, { meta: (f) => meta.get(f.path) ?? {}, cwds, root, runId, shouldStop: async () => interrompido });
           dupRemoved = r.removed;
