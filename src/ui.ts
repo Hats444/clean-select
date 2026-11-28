@@ -36,6 +36,11 @@ export class Ui {
     console.log(s);
   }
 
+  warn(s: string): void {
+    if (this.progressOpen) this.endProgress();
+    if (this.mode !== "quiet") console.error(this.c(s, "yellow"));
+  }
+
   error(s: string): void {
     if (this.progressOpen) this.endProgress();
     console.error(this.c(s, "red"));

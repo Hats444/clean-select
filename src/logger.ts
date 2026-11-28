@@ -1,6 +1,7 @@
 import { appendFile, mkdir, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { CS_HOME, nowIso } from "./util.ts";
+import { ui } from "./ui.ts";
 
 export type LogLevel = "error" | "warn" | "info" | "debug";
 const WEIGHT: Record<LogLevel, number> = { error: 0, warn: 1, info: 2, debug: 3 };
@@ -8,6 +9,7 @@ const WEIGHT: Record<LogLevel, number> = { error: 0, warn: 1, info: 2, debug: 3 
 let terminalLevel: LogLevel = "info";
 let fileLevel: LogLevel = "debug";
 let ready = false;
+let lastPrepare = 0;
 const LOG_DIR = join(CS_HOME, "logs");
 
 export function configureLogger(opts: { quiet?: boolean; verbose?: boolean; debug?: boolean } = {}): void {
@@ -19,8 +21,8 @@ function logFileName(d = new Date()): string {
   return join(LOG_DIR, `${d.toISOString().slice(0, 10)}.log`);
 }
 
-async function prepare(): Promise<void> {
-  if (ready) return;
+async function prepare(force = false): Promise<void> {
+  if (ready && !force) return;
   ready = true;
   try {
     await mkdir(LOG_DIR, { recursive: true });
@@ -36,12 +38,15 @@ async function prepare(): Promise<void> {
 /** Log estruturado em arquivo. Terminal só recebe error/warn essenciais. */
 export async function logMsg(level: LogLevel, msg: string, fields: Record<string, unknown> = {}): Promise<void> {
   if (WEIGHT[level] <= WEIGHT[terminalLevel] && (level === "error" || level === "warn")) {
-    const out = level === "error" ? console.error : console.warn;
-    out(msg);
+    if (level === "error") ui.error(msg);
+    else ui.warn(msg);
   }
   if (WEIGHT[level] > WEIGHT[fileLevel]) return;
   try {
-    await prepare();
+    if (!ready || Date.now() - lastPrepare > 3_600_000) {
+      await prepare(true);
+      lastPrepare = Date.now();
+    }
     const extra = Object.keys(fields).length ? ` ${JSON.stringify(fields)}` : "";
     await appendFile(logFileName(), `${nowIso()} ${level.toUpperCase()} ${msg}${extra}\n`);
   } catch { /* log nunca quebra execução */ }

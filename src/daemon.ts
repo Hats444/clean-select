@@ -126,14 +126,12 @@ export async function daemonLoop(
         // a cada 10s repuxa a memória real do celular
         if (++tick % 10 === 1) {
           void free().then((f) => {
-            process.stdout.write(
-              `\r  ${sizeFmt(f.mb * 1048576)} livre (${f.pct.toFixed(1)}%) | proxima verificacao em ${m}m${String(s).padStart(2, "0")}s   `,
-            );
+            ui.progress(`${sizeFmt(f.mb * 1048576)} livre (${f.pct.toFixed(1)}%) | proxima verificacao em ${m}m${String(s).padStart(2, "0")}s`, 0);
           }).catch(() => undefined);
         } else {
-          process.stdout.write(`\r  proxima verificacao em ${m}m${String(s).padStart(2, "0")}s   `);
+          ui.progress(`proxima verificacao em ${m}m${String(s).padStart(2, "0")}s`, 0);
         }
-        if (left <= 0) { clearInterval(t); process.stdout.write("\r" + " ".repeat(60) + "\r"); resolve(); }
+        if (left <= 0) { clearInterval(t); ui.endProgress(); resolve(); }
       }, 1000);
       // NUNCA unref aqui: unref matava o processo no idle (event loop vazio)
       // — era o bug que "desligava o daemon sozinho" entre os ciclos
