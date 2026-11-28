@@ -54,7 +54,7 @@ export async function runningCwds(): Promise<string[]> {
         const name = (await readFile(`/proc/${pid}/comm`, "utf8")).trim();
         if (!/node|python/i.test(name)) continue;
         const cwd = await readlink(`/proc/${pid}/cwd`);
-        if (cwd !== "/" && cwd.length > 2) out.push(cwd);
+        if (cwd !== "/" && cwd !== process.cwd() && cwd.length > 2) out.push(cwd);
       } catch { /* sem acesso */ }
     }
   } catch { /* /proc inexistente (Windows etc.) */ }

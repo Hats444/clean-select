@@ -210,3 +210,9 @@ test("resumo compacto não lista um arquivo por linha", async () => {
   assert.ok(out.includes("30 itens"));
   assert.ok(!out.includes("Download/1.tmp"));
 });
+
+test("proteção de projeto rodando: o próprio processo não entra na lista de cwds", async () => {
+  const { runningCwds } = await import("../src/cleaner.ts");
+  const cwds = await runningCwds();
+  assert.equal(cwds.includes(process.cwd()), false);
+});
