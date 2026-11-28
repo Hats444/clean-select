@@ -142,11 +142,11 @@ export async function daemonLoop(
   // guarda-chuva final: nenhuma exceção solta pode derrubar o daemon
   process.on("uncaughtException", (e) => {
     void log(`uncaught: ${String(e)}`);
-    ui.error("  erro não tratado (daemon segue vivo):", String(e));
+    ui.error(`  erro não tratado (daemon segue vivo): ${String(e)}`);
   });
   process.on("unhandledRejection", (e) => {
     void log(`rejection: ${String(e)}`);
-    ui.error("  promise rejeitada (daemon segue vivo):", String(e));
+    ui.error(`  promise rejeitada (daemon segue vivo): ${String(e)}`);
   });
 
   await log(`daemon up: root=${root} check=${opts.checkMin ?? 30}min run=${opts.runHours ?? 24}h`);

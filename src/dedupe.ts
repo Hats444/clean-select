@@ -283,13 +283,14 @@ export interface DupDir {
  * e marca a pior para sair inteira.
  */
 export async function findDuplicateDirs(
-  files: { path: string; rel: string; size: number; mtimeMs: number }[],
+  files: FileEntry[],
   hashOf: (path: string) => string | undefined,
   opts: { priorities: string[]; maxVerify?: number },
 ): Promise<DupDir[]> {
   // monta árvore: dir -> linhas "relpath|size|hash"
   const tree = new Map<string, string[]>();
   const fileOf = new Map<string, DupFile>();
+  const semProjetos = new Set<string>();
   for (const f of files) {
     const rel = f.rel.toLowerCase();
     const i = rel.lastIndexOf("/");
@@ -299,7 +300,7 @@ export async function findDuplicateDirs(
     const a = tree.get(dir) ?? [];
     a.push(`${rel.slice(i + 1)}|${f.size}|${h}`);
     tree.set(dir, a);
-    fileOf.set(rel, f);
+    fileOf.set(rel, { ...f, zone: zoneOf(rel, semProjetos), account: accountOf(rel) });
   }
   const fp = new Map<string, string[]>();
   for (const [dir, lines] of tree) {
