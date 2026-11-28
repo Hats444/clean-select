@@ -13,6 +13,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - run: node --test test/
+      - run: node --test test/*.ts
       - run: node src/main.ts --help
       - run: node src/main.ts --doctor --root /tmp || true
