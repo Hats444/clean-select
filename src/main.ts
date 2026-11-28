@@ -595,7 +595,15 @@ async function main(): Promise<void> {
     if (alerts.length) ui.line(`\n!! crescimento >500MB/7d:\n${alerts.map((a) => "  " + a).join("\n")}`);
 
     if (!aplicarSolicitado()) {
-      ui.line("\ndry-run. Use --apply para executar; --yes confirma uma única vez.");
+      ui.line("\n== resumo da simulação ==", "always");
+      ui.summary([
+        ["analisados", `${stats.files} arquivos / ${stats.dirs} pastas`],
+        ["sugeridos", `${actionable.length} itens (${mb(actionable.reduce((a, f) => a + f.size, 0))} MB)`],
+        ["duplicatas", `${dupGroups} grupos`],
+        ["erros", `${stats.ignored} ignorados`],
+        ["tempo", `${((Date.now() - started) / 1000).toFixed(1)}s`],
+      ]);
+      ui.line("dry-run. Use --apply para executar; --yes confirma uma única vez.");
       return;
     }
     const aplicado = await applyAll(actionable, root, rules, stats.files, runId);
