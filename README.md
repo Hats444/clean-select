@@ -3,14 +3,15 @@
 ![test](https://github.com/Hats444/clean-select/actions/workflows/test.yml/badge.svg)
 
 Limpador de arquivos inúteis, temporários, caches e duplicados para Android (Termux).
-TypeScript/Node.js **sem nenhuma dependência** — roda com type stripping nativo.
+TypeScript com **Node.js 22.18 ou superior**, sem dependências npm — roda com type stripping nativo.
 Guia completo em [`COMO-USAR.md`](COMO-USAR.md).
 
 ## Instalação (no Termux)
 
 ```sh
-pkg install nodejs termux-api
+pkg install git nodejs termux-api
 termux-setup-storage
+git clone https://github.com/Hats444/clean-select.git
 cd clean-select
 node src/main.ts --doctor     # valida o ambiente
 node src/main.ts --scan       # dry-run: só mostra o que seria limpo
@@ -34,7 +35,7 @@ node src/main.ts --stats                # histórico e tendência
 ## Segurança
 
 - Dry-run por padrão; a primeira execução nunca aceita `--apply`.
-- Toda remoção vai para `~/.clean_select/trash` (7 dias, restaurável).
+- A limpeza normal move arquivos para `~/.clean_select/trash` (retenção padrão de 7 dias, ajustável). `--empty-trash` e a purga do daemon podem remover itens definitivamente.
 - Intocáveis hardcoded (sessões, bancos, `.git`, DCIM/Camera, código, WhatsApp Sent/Private).
 - Fusíveis: >5 GB ou >20% dos arquivos aborta sem `--confirmo-grande`; lockfile; rechecagem no disco.
 - `reference/dirs.txt` é o mapa real do celular — as regras usam padrões glob, nunca caminhos inventados.

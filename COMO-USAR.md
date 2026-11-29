@@ -1,6 +1,6 @@
 # Como usar o Clean Select (passo a passo)
 
-Guia direto, sem enrolação. Feito para rodar no **Termux do seu celular**.
+Guia para rodar no **Termux**, com **Node.js 22.18 ou superior**.
 
 ## 1. Instalação (uma vez só)
 
@@ -51,11 +51,11 @@ node src/main.ts --dup --auto --apply
 node src/main.ts --apply --alvo 8
 ```
 
-## 4. Segurança — você nunca perde nada importante
+## 4. Segurança e recuperação
 
-- **Nada é apagado de verdade**: tudo vai para `~/.clean_select/trash` por 7 dias.
+- A limpeza normal move itens para `~/.clean_select/trash`, com retenção padrão de 7 dias. O esvaziamento manual e a purga automática podem apagá-los definitivamente.
 - Arrependeu? `node src/main.ts --restore <id>` traz de volta.
-  Ver ids: `node src/main.ts --restore` (lista a lixeira).
+  Para listar os IDs, use `node src/main.ts --restore listar`: se o ID não existir, o comando mostra os itens na lixeira.
 - **Intocáveis** (hardcoded, nenhuma regra fura):
   - sessões de bot (`session`, `auth`, `creds`, `baileys_auth`...) — apagar desloga
   - `database`, `data/users`, arquivos `.db`, `.env`, `.key`, credenciais
